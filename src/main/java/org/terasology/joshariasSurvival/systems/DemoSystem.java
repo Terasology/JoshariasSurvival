@@ -6,14 +6,19 @@ package org.terasology.joshariasSurvival.systems;
 import org.joml.RoundingMode;
 import org.joml.Vector3f;
 import org.joml.Vector3i;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.terasology.engine.entitySystem.entity.EntityManager;
 import org.terasology.engine.entitySystem.entity.EntityRef;
 import org.terasology.engine.entitySystem.systems.BaseComponentSystem;
 import org.terasology.engine.entitySystem.systems.RegisterSystem;
+import org.terasology.engine.input.cameraTarget.CameraTargetSystem;
 import org.terasology.engine.logic.console.commandSystem.annotations.Command;
 import org.terasology.engine.logic.console.commandSystem.annotations.CommandParam;
 import org.terasology.engine.logic.console.commandSystem.annotations.Sender;
+import org.terasology.gestalt.entitysystem.event.ReceiveEvent;
 import org.terasology.module.inventory.components.InventoryComponent;
+import org.terasology.module.inventory.events.InventorySlotChangedEvent;
 import org.terasology.module.inventory.systems.InventoryManager;
 import org.terasology.engine.logic.location.LocationComponent;
 import org.terasology.engine.network.ClientComponent;
@@ -25,12 +30,17 @@ import org.terasology.engine.world.block.BlockUri;
 import org.terasology.engine.world.block.items.BlockItemComponent;
 import org.terasology.engine.world.block.items.BlockItemFactory;
 import org.terasology.engine.world.block.items.OnBlockItemPlaced;
+import org.terasology.engine.logic.common.DisplayNameComponent;
+import org.terasology.engine.logic.inventory.ItemComponent;
 import org.terasology.machines.ExtendedInventoryManager;
+import org.terasology.workstation.component.WorkstationComponent;
 
 import java.util.ArrayList;
 
 @RegisterSystem
 public class DemoSystem extends BaseComponentSystem {
+    private static final Logger logger = LoggerFactory.getLogger(DemoSystem.class);
+
     @In
     BlockManager blockManager;
     @In
@@ -41,6 +51,78 @@ public class DemoSystem extends BaseComponentSystem {
     WorldProvider worldProvider;
     @In
     BlockEntityRegistry blockEntityRegistry;
+    @In
+    CameraTargetSystem cameraTargetSystem;
+
+    /**
+     * Diagnostic: at DEBUG level, trace every inventory slot change, everywhere - useful when chasing save/load
+     * item-loss bugs, silent otherwise. Enable by raising this class's log level (e.g. in logback.xml, or
+     * {@code -Dlogback.configurationFile=...}) to DEBUG.
+     */
+    @ReceiveEvent
+    public void onInventorySlotChanged(InventorySlotChangedEvent event, EntityRef entity) {
+        if (!logger.isDebugEnabled()) {
+            return;
+        }
+        boolean isWorkstation = entity.hasComponent(WorkstationComponent.class);
+        logger.debug("jsInventoryTrace: {} entity id={} slot={} old={} new={}",
+                isWorkstation ? "WORKSTATION" : "inventory",
+                entity.getId(),
+                event.getSlot(),
+                describeItem(event.getOldItem()),
+                describeItem(event.getNewItem()));
+    }
+
+    private String describeItem(EntityRef item) {
+        if (!item.exists()) {
+            return "none";
+        }
+        DisplayNameComponent displayNameComponent = item.getComponent(DisplayNameComponent.class);
+        ItemComponent itemComponent = item.getComponent(ItemComponent.class);
+        String name = displayNameComponent != null ? displayNameComponent.name : "?";
+        int stackCount = itemComponent != null ? itemComponent.stackCount : -1;
+        return String.format("%s x%d id=%d persistent=%b", name, stackCount, item.getId(), item.isPersistent());
+    }
+
+    @Command(shortDescription = "Diagnostic: dump inventory slot contents and their save-persistence flag",
+            runOnServer = true)
+    public String jsInventoryDump(@Sender EntityRef client) {
+        EntityRef character = client.getComponent(ClientComponent.class).character;
+        StringBuilder result = new StringBuilder();
+        int numSlots = inventoryManager.getNumSlots(character);
+        for (int slot = 0; slot < numSlots; slot++) {
+            EntityRef item = inventoryManager.getItemInSlot(character, slot);
+            if (!item.exists()) {
+                continue;
+            }
+            result.append(String.format("slot %d: %s%n", slot, describeItem(item)));
+        }
+        return result.length() == 0 ? "Inventory empty" : result.toString();
+    }
+
+    @Command(shortDescription = "Diagnostic: dump inventory slot contents of the block/entity you're looking at",
+            runOnServer = true)
+    public String jsWorkstationDump() {
+        EntityRef target = cameraTargetSystem.getTarget();
+        if (!target.exists()) {
+            return "Not looking at anything with a target.";
+        }
+        if (!target.hasComponent(InventoryComponent.class)) {
+            return "Target (id=" + target.getId() + ") has no inventory.";
+        }
+        StringBuilder result = new StringBuilder();
+        result.append(String.format("Target id=%d isWorkstation=%b%n", target.getId(),
+                target.hasComponent(WorkstationComponent.class)));
+        int numSlots = inventoryManager.getNumSlots(target);
+        for (int slot = 0; slot < numSlots; slot++) {
+            EntityRef item = inventoryManager.getItemInSlot(target, slot);
+            if (!item.exists()) {
+                continue;
+            }
+            result.append(String.format("slot %d: %s%n", slot, describeItem(item)));
+        }
+        return result.toString();
+    }
 
     @Command(shortDescription = "Gives items to demonstrate Josharias Survival", runOnServer = true)
     public String jsStarterPack(@CommandParam(value = "module", required = false) String pack, @Sender EntityRef client) {
